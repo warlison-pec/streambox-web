@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
+      TZ: "America/Sao_Paulo"                  # mesmo fuso do Jellyfin e do indexador nos logs
       LISTEN_PORT: "8095"
       JELLYFIN_URL: "http://127.0.0.1:8096"
       INDEXER_URL: "http://127.0.0.1:8794"     # deixe vazio para desativar
