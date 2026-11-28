@@ -83,6 +83,7 @@ export interface MediaSource {
   TranscodingUrl?: string;
   LiveStreamId?: string;
   Container?: string;
+  Bitrate?: number;
   MediaStreams?: MediaStream[];
 }
 

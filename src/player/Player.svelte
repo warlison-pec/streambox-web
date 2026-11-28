@@ -3,7 +3,7 @@
   import { untrack } from 'svelte';
   import Icon from '../lib/components/Icon.svelte';
   import NoticeCards from '../lib/components/NoticeCards.svelte';
-  import { jf, img, media, friendly, episodeLabel, authHeader } from '../lib/api/jellyfin';
+  import { jf, img, media, friendly, episodeLabel, authHeader, conversionBitrate } from '../lib/api/jellyfin';
   import { indexer } from '../lib/api/extras';
   import { session, QUALITIES, SUB_SIZES, SUB_COLORS, SUB_BGS, CONFIG } from '../lib/session.svelte';
   import { back } from '../lib/router.svelte';
@@ -354,10 +354,18 @@
     method = 'Transcode';
     const q = QUALITIES[quality];
     // Qualidade original, áudio padrão e nada falhou: usa a conversão que o próprio servidor montou pelo perfil
-    if (q[1] === 0 && audioIndex === null && hlsTier === 0 && source?.TranscodingUrl) { loadHls(media.absolute(source.TranscodingUrl), at); return; }
+    // Original: se o servidor tiver de recodificar o vídeo, com folga de bitrate (copiar o vídeo ignora isso)
+    const videoBitrate = q[1] === 0 ? conversionBitrate(source) : undefined;
+    if (q[1] === 0 && audioIndex === null && hlsTier === 0 && source?.TranscodingUrl) {
+      const u = new URL(media.absolute(source.TranscodingUrl), location.href);
+      for (const k of [...u.searchParams.keys()]) if (k.toLowerCase() === 'videobitrate') u.searchParams.delete(k);
+      u.searchParams.set('VideoBitrate', String(videoBitrate));
+      loadHls(u.toString(), at);
+      return;
+    }
     loadHls(media.hls(id, playSession, {
       maxBitrate: q[1], maxHeight: q[2], audioIndex, sourceId: source?.Id ?? id,
-      safe: hlsTier >= 1 && !failedAudio, full: hlsTier >= 2, audioOnlyAac: failedAudio,
+      safe: hlsTier >= 1 && !failedAudio, full: hlsTier >= 2, audioOnlyAac: failedAudio, videoBitrate,
     }), at);
   }
 

@@ -270,6 +270,20 @@ export const img = {
   },
 };
 
+/**
+ * Bitrate da recodificação em "Original". A GPU do servidor (Intel antiga) quadricula com pouca folga:
+ * 2,5x o original (1,5x se já for H.264, ex.: Hi10P), de 12 a 40 Mbps, e nunca abaixo do original (senão o
+ * servidor deixa de copiar o vídeo). Sem a informação, 20 Mbps.
+ */
+export function conversionBitrate(src: { Bitrate?: number; MediaStreams?: { Type: string; Codec?: string }[] } | null): number {
+  const bits = src?.Bitrate ?? 0;
+  if (bits <= 0) return 20_000_000;
+  const codec = src?.MediaStreams?.find((s) => s.Type === 'Video')?.Codec?.toLowerCase();
+  const factor = codec === 'h264' || codec === 'avc' ? 1.5 : 2.5;
+  // nunca abaixo do original: o Jellyfin só copia o vídeo se o bitrate pedido couber
+  return Math.round(Math.max(Math.min(40_000_000, Math.max(12_000_000, bits * factor)), bits + 500_000));
+}
+
 /* URLs de vídeo (token na query: o <video> não envia cabeçalhos) */
 export const media = {
   // Jellyfin 12 não aceita mais "api_key"; o parâmetro atual é "ApiKey"
@@ -281,6 +295,8 @@ export const media = {
   hls: (id: string, playSessionId: string, o: {
     maxBitrate?: number; maxHeight?: number | null; audioIndex?: number | null; sourceId?: string;
     safe?: boolean; full?: boolean; audioOnlyAac?: boolean;
+    /** qualidade original: bitrate se o servidor tiver de recodificar o vídeo (copiar ignora) */
+    videoBitrate?: number;
   } = {}) => {
     const original = !o.maxBitrate;
     const safe = o.safe || o.full || !original;
@@ -290,7 +306,7 @@ export const media = {
       audioCodec: o.audioOnlyAac || o.full ? 'aac' : safe ? 'aac,mp3' : HLS.audio,
       segmentContainer: safe ? 'ts' : HLS.container,
       maxStreamingBitrate: original ? ORIGINAL_BITRATE : o.maxBitrate,
-      videoBitRate: original ? null : Math.max(o.maxBitrate! - 192_000, 300_000),
+      videoBitRate: original ? o.videoBitrate ?? null : Math.max(o.maxBitrate! - 192_000, 300_000),
       audioBitRate: 192_000,
       maxHeight: o.maxHeight ?? null, audioStreamIndex: o.audioIndex ?? null,
       transcodingMaxAudioChannels: safe ? 2 : HLS.maxChannels,
