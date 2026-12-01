@@ -1,7 +1,7 @@
 <script lang="ts">
   import { session, SUB_SIZES, SUB_COLORS, SUB_BGS, QUALITIES, CONFIG } from '../lib/session.svelte';
   import { seerr } from '../lib/api/extras';
-  import { friendly } from '../lib/api/jellyfin';
+  import { friendly, jf } from '../lib/api/jellyfin';
   import { toast } from '../lib/toast.svelte';
   import { idle } from '../lib/idle.svelte';
   import { notices } from '../lib/notices.svelte';
@@ -55,6 +55,23 @@
     const h = S.homeHidden.includes(k) ? S.homeHidden.filter((x) => x !== k) : [...S.homeHidden, k];
     session.set('homeHidden', h);
   }
+  // Conexão rápida: autoriza o código que aparece em outro aparelho (TV, app, outro navegador)
+  let qcCode = $state('');
+  let qcBusy = $state(false);
+  let qcMsg = $state('');
+  let qcOk = $state(false);
+  async function authorizeQc() {
+    const code = qcCode.replace(/\D/g, '');
+    if (qcBusy || !code) return;
+    qcBusy = true;
+    try {
+      await jf.qcAuthorize(code);
+      qcMsg = `Aparelho autorizado. Ele vai entrar com a conta ${session.userName} em alguns segundos.`;
+      qcOk = true; qcCode = '';
+    } catch (e) {
+      qcMsg = friendly(e); qcOk = false;
+    } finally { qcBusy = false; }
+  }
   function disconnectSeerr() { seerr.logout(); session.set('seerrKey', ''); session.set('seerrUser', ''); seerrMsg = 'Desconectado.'; }
 </script>
 
@@ -68,6 +85,18 @@
       <button class="btn" onclick={() => session.logout()}>Sair</button>
       {#if CONFIG.downloads}<a class="btn" href="#/downloads">Downloads (apps)</a>{/if}
     </div>
+  </section>
+
+  <section>
+    <h2>Conexão rápida</h2>
+    <p class="muted">Digite o código que aparece em outro aparelho para conectá-lo com a sua conta, sem precisar de senha.</p>
+    <div class="chips">
+      <input class="input qc" placeholder="Código" inputmode="numeric" autocomplete="off" maxlength="10" bind:value={qcCode}
+        oninput={() => { qcCode = qcCode.replace(/\D/g, '').slice(0, 10); qcMsg = ''; }}
+        onkeydown={(e) => { if (e.key === 'Enter') authorizeQc(); }} />
+      <button class="btn primary sm" disabled={qcBusy || !qcCode} onclick={authorizeQc}>{qcBusy ? 'Autorizando…' : 'Autorizar'}</button>
+    </div>
+    {#if qcMsg}<p class={qcOk ? 'ok' : 'bad'}>{qcMsg}</p>{/if}
   </section>
 
   <section>
@@ -202,6 +231,7 @@
   .preview{height:130px;border-radius:12px;display:flex;align-items:flex-end;justify-content:center;padding-bottom:16px;
     background:linear-gradient(135deg,#3a4a5a,#1b2430 50%,#5a4636)}
   .preview span{font-weight:700;padding:2px 8px}
+  .qc{max-width:200px;letter-spacing:.15em}
   .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .settings .btn{align-self:flex-start}
   .sections{display:flex;flex-direction:column;gap:8px}

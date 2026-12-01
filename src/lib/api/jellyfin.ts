@@ -93,6 +93,16 @@ export const jf = {
   },
   qcState: (secret: string) => call<QuickConnect>('/QuickConnect/Connect', { query: { secret }, token: '' }),
   qcLogin: (Secret: string) => call<AuthResult>('/Users/AuthenticateWithQuickConnect', { method: 'POST', body: { Secret }, token: '' }),
+  /** Autoriza o código de conexão rápida mostrado em OUTRO aparelho, com a sessão deste. */
+  qcAuthorize: async (code: string) => {
+    // token explícito: um 401 aqui (conexão rápida desligada) não pode derrubar a sessão deste navegador
+    try { await call<unknown>('/QuickConnect/Authorize', { method: 'POST', query: { code, userId: uid() }, token: session.token, text: true }); }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 404) throw new ApiError(404, 'Código inválido ou expirado. Gere um novo no outro aparelho.');
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) throw new ApiError(e.status, 'A conexão rápida está desativada no servidor ou sua sessão expirou.');
+      throw e;
+    }
+  },
 
   /* catálogo */
   views: async () => (await items('/UserViews', { userId: uid() })).Items,
