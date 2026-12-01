@@ -373,6 +373,13 @@
   /** Faixa de áudio da conversão: a escolhida ou a que o servidor indicou pela preferência do usuário. Sem o índice o
    *  Jellyfin usa a primeira faixa, que num arquivo com várias dublagens costuma ser qualquer uma. */
   const effectiveAudio = () => audioIndex ?? source?.DefaultAudioStreamIndex ?? null;
+  /** Faixa padrão do arquivo: a que o navegador toca direto (ele não troca faixas de um MKV/MP4). */
+  const fileAudio = () => {
+    const a = (source?.MediaStreams ?? []).filter((s) => s.Type === 'Audio');
+    return (a.find((s) => s.IsDefault) ?? a[0])?.Index ?? null;
+  };
+  /** Faixa tocando de fato: na conversão a pedida; direto, a padrão do arquivo. */
+  const playingAudio = () => (isHls ? effectiveAudio() : (audioIndex ?? fileAudio()));
 
   let analyzing = false;
   /** Sem a análise do arquivo a conversão sai às cegas (vídeo recodificado no processador do servidor). Num .strm o
@@ -462,7 +469,13 @@
     source = info?.MediaSources?.[0] ?? null;
     // Com o perfil do navegador o servidor indica TranscodingUrl quando precisa converter;
     // fonte HLS (.strm) o servidor sempre mandaria converter, mas o hls.js toca direto
-    if (quality === 0 && (!source?.TranscodingUrl || isHlsSource(source))) startOriginal(start);
+    // Direto o navegador toca a faixa padrão do arquivo. Se não é a do idioma preferido (ex.: japonês em vez de
+    // português num arquivo com várias dublagens), começa pela conversão com a preferida: o servidor só reembala
+    // o vídeo e troca o áudio, sem perder qualidade
+    const pref = source?.DefaultAudioStreamIndex;
+    const wrongAudio = pref != null && fileAudio() != null && pref !== fileAudio() && !isHlsSource(source);
+    if (quality === 0 && wrongAudio && !source?.TranscodingUrl) { audioIndex = pref; startVodHls(start); }
+    else if (quality === 0 && (!source?.TranscodingUrl || isHlsSource(source))) startOriginal(start);
     else { if (source?.TranscodingUrl && !isHlsSource(source)) converting('format'); startVodHls(start); }
   }
 
@@ -1083,7 +1096,7 @@
         <h4>Áudio</h4>
         {#if audios.length <= 1}<p class="note">Só há uma faixa de áudio.</p>{/if}
         {#each audios as a (a.Index)}
-          <button class:on={effectiveAudio() === a.Index || (effectiveAudio() === null && a.IsDefault)} onclick={() => chooseAudio(a.Index)}>{label(a)}</button>
+          <button class:on={playingAudio() === a.Index} onclick={() => chooseAudio(a.Index)}>{label(a)}</button>
         {/each}
       {:else if menu === 'sources'}
         <h4>Fontes</h4>
