@@ -227,6 +227,10 @@ export const jf = {
       DeviceProfile: live ? LIVE_PROFILE : BROWSER_PROFILE,
     },
   }),
+  /** Encerra a conversão desta sessão no servidor (ffmpeg e pedaços já gerados). */
+  stopEncoding: (playSessionId: string) => call<void>('/Videos/ActiveEncodings', {
+    method: 'DELETE', query: { deviceId: session.deviceId, playSessionId }, keepalive: true,
+  }).catch(() => undefined),
   searchSubtitles: (id: string, lang: string) => call<RemoteSubtitle[]>(`/Items/${id}/RemoteSearch/Subtitles/${lang}`),
   downloadSubtitle: (id: string, subId: string) => call<void>(`/Items/${id}/RemoteSearch/Subtitles/${encodeURIComponent(subId)}`, { method: 'POST' }),
   closeLiveStream: (liveStreamId: string) => call<void>('/LiveStreams/Close', { method: 'POST', query: { liveStreamId }, keepalive: true }),
@@ -254,6 +258,14 @@ export const img = {
     if (i.BackdropImageTags?.length) return url(`/Items/${i.Id}/Images/Backdrop/0`, { fillWidth: w, quality: 80, tag: i.BackdropImageTags[0] });
     if (i.ParentBackdropItemId && i.ParentBackdropImageTags?.length)
       return url(`/Items/${i.ParentBackdropItemId}/Images/Backdrop/0`, { fillWidth: w, quality: 80, tag: i.ParentBackdropImageTags[0] });
+    return null;
+  },
+  /** Logo do filme ou da série (o episódio usa o da série). */
+  logo(i: Item, w = 840): string | null {
+    const tag = i.ImageTags?.Logo;
+    if (tag) return url(`/Items/${i.Id}/Images/Logo`, { maxWidth: w, quality: 90, tag });
+    if (i.ParentLogoItemId && i.ParentLogoImageTag)
+      return url(`/Items/${i.ParentLogoItemId}/Images/Logo`, { maxWidth: w, quality: 90, tag: i.ParentLogoImageTag });
     return null;
   },
   landscape(i: Item): string | null {

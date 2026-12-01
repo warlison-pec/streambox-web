@@ -10,7 +10,7 @@
   import { toast } from '../lib/toast.svelte';
   import { clock, sleep, hhmm } from '../lib/util';
   import { liveQueue, numberOf, routeOf, saveLast } from '../lib/liveQueue.svelte';
-  import type { Item, MediaSegment, MediaSource, MediaStream, RemoteSubtitle } from '../lib/types';
+  import type { Item, MediaSegment, MediaSource, MediaStream, RemoteSubtitle, SourceList } from '../lib/types';
 
   type Mode = 'vod' | 'jf-live' | 'm3u';
   let { mode, id = '', url: m3uUrl = '', name = '', startTicks = null }: {
@@ -18,7 +18,10 @@
   } = $props();
 
   const live = mode !== 'vod';
-  const playSession = (crypto.randomUUID?.() ?? String(Math.random())).replace(/-/g, '');
+  const newSession = () => (crypto.randomUUID?.() ?? String(Math.random()) + Date.now()).replace(/[-.]/g, '');
+  // Muda a cada conversão pedida com outra já tocando: o Jellyfin nomeia os pedaços pela sessão, não pela faixa, e
+  // com o mesmo nome devolveria os pedaços já prontos com a faixa antiga (a reembalagem termina em segundos)
+  let playSession = newSession();
 
   let root: HTMLDivElement;
   let video: HTMLVideoElement;
@@ -36,7 +39,7 @@
   let muted = $state(false);
   let fullscreen = $state(false);
   let showUi = $state(true);
-  let menu = $state<null | 'subs' | 'audio' | 'quality' | 'look' | 'online'>(null);
+  let menu = $state<null | 'subs' | 'audio' | 'quality' | 'look' | 'online' | 'sources'>(null);
   let error = $state('');
 
   let source = $state<MediaSource | null>(null);
@@ -58,6 +61,16 @@
     return playRemote(m3uUrl);
   }
   let started = false;
+  // Tela de carregamento: fundo do filme/série escurecido e o logo pulsando até o primeiro quadro (como no app)
+  let coverBg = $state<string | null>(null);
+  let coverLogo = $state<string | null>(null);
+  let logoReady = $state(false);
+  let firstFrame = $state(false);
+  // Fonte da lista tocando no lugar do vídeo do TorBox (botão Fontes; vale só para esta reprodução)
+  let torboxEntry = $state<string | null>(null);
+  let entryHls = false;
+  let sources = $state<SourceList | null>(null);
+  let sourcesBusy = $state('');            // id da fonte sendo testada
   let method = 'DirectStream';
   let audioIndex = $state<number | null>(null);
   let quality = $state(Math.max(0, QUALITIES.findIndex((q) => q[1] === session.settings.quality)));
@@ -317,6 +330,13 @@
   }
 
   function fail(msg: string, kind: 'audio' | 'video' | 'other' = 'other') {
+    // A fonte escolhida no botão Fontes não tocou no navegador: volta para o vídeo original, no mesmo ponto
+    if (mode === 'vod' && torboxEntry) {
+      torboxEntry = null;
+      toast.show('Essa fonte não tocou no navegador. Voltando para a original…', 'bad');
+      startOriginal(video.currentTime || pendingStart || 0);
+      return;
+    }
     // Vídeo do Jellyfin que o navegador não tocou: pede a conversão no mesmo ponto, primeiro copiando o que der
     if (mode === 'vod' && hlsTier < 2) {
       const from = hlsTier;
@@ -350,7 +370,39 @@
 
   /* ------------------------------ início ------------------------------ */
 
+  /** Faixa de áudio da conversão: a escolhida ou a que o servidor indicou pela preferência do usuário. Sem o índice o
+   *  Jellyfin usa a primeira faixa, que num arquivo com várias dublagens costuma ser qualquer uma. */
+  const effectiveAudio = () => audioIndex ?? source?.DefaultAudioStreamIndex ?? null;
+
+  let analyzing = false;
+  /** Sem a análise do arquivo a conversão sai às cegas (vídeo recodificado no processador do servidor). Num .strm o
+   *  Jellyfin abre o vídeo pela internet para analisar e pode demorar: tenta de novo antes de desistir. */
+  async function ensureAnalyzed(): Promise<boolean> {
+    for (let i = 0; i < 2 && !source?.MediaStreams?.length; i++) {
+      const info = await jf.playbackInfo(id).catch(() => null);
+      if (info?.MediaSources?.[0]) source = info.MediaSources[0];
+    }
+    return !!source?.MediaStreams?.length;
+  }
+
   function startVodHls(at: number) {
+    if (!source?.MediaStreams?.length) {
+      if (analyzing) return;
+      analyzing = true;
+      waiting = true;
+      ensureAnalyzed().then((ok) => {
+        analyzing = false;
+        if (closed) return;
+        if (ok) startVodHls(at);
+        else { error = 'O servidor não conseguiu abrir este vídeo agora. Tente de novo em instantes.'; waiting = false; }
+      });
+      return;
+    }
+    if (isHls && method === 'Transcode') {     // já havia uma conversão: encerra e usa uma sessão nova
+      const old = playSession;
+      playSession = newSession();
+      jf.stopEncoding(old);
+    }
     method = 'Transcode';
     const q = QUALITIES[quality];
     // Qualidade original, áudio padrão e nada falhou: usa a conversão que o próprio servidor montou pelo perfil
@@ -364,7 +416,7 @@
       return;
     }
     loadHls(media.hls(id, playSession, {
-      maxBitrate: q[1], maxHeight: q[2], audioIndex, sourceId: source?.Id ?? id,
+      maxBitrate: q[1], maxHeight: q[2], audioIndex: effectiveAudio(), sourceId: source?.Id ?? id,
       safe: hlsTier >= 1 && !failedAudio, full: hlsTier >= 2, audioOnlyAac: failedAudio, videoBitrate,
     }), at);
   }
@@ -402,6 +454,8 @@
     title = item.Type === 'Episode' ? item.SeriesName ?? item.Name : item.Name;
     subtitle = item.Type === 'Episode' ? episodeLabel(item) : item.ProductionYear ? String(item.ProductionYear) : '';
     const start = (startTicks ?? item.UserData?.PlaybackPositionTicks ?? 0) / 10_000_000;
+    coverLogo = img.logo(item);
+    coverBg = img.backdrop(item, 1280);
     loadExtras(item);
     pendingStart = start;
     const info = await jf.playbackInfo(id).catch(() => null);
@@ -626,6 +680,7 @@
   /* ------------------------------ áudio e qualidade ------------------------------ */
 
   function reloadAt(at = video.currentTime) {
+    if (torboxEntry && QUALITIES[quality][1] === 0 && audioIndex === null) { playEntry(torboxEntry, entryHls, at); return; }
     if (QUALITIES[quality][1] === 0 && hlsTier === 0 && audioIndex === null && (!source?.TranscodingUrl || isHlsSource(source))) startOriginal(at);
     else startVodHls(at);
     // as faixas <track> continuam no elemento; reativa a escolhida
@@ -640,6 +695,58 @@
     reloadAt();
   }
   function chooseAudio(index: number) { menu = null; audioIndex = index; reloadAt(); }
+
+  /* ------------------------------ fontes ------------------------------ */
+
+  /** Botão Fontes: as outras fontes do mesmo episódio (ou filme). A troca automática quando falha continua igual. */
+  async function openSources() {
+    if (menu === 'sources') { menu = null; return; }
+    menu = 'sources';
+    sources = null;
+    try {
+      sources = await indexer.sources(id, torboxEntry);
+    } catch (e) {
+      menu = null;
+      toast.show('Não foi possível ver as fontes: ' + friendly(e), 'bad');
+    }
+  }
+
+  const sourceName = (s: string) => s.replace(/\.[a-z0-9]+$/i, '') || 'Lista';
+
+  function playEntry(entry: string, hlsList: boolean, at: number) {
+    method = 'DirectPlay';
+    const u = indexer.entryUrl(id, entry);
+    if (hlsList && Hls.isSupported()) loadHls(u, at, false);
+    else loadDirect(u, at);
+  }
+
+  /** O servidor testa a escolhida antes; se não responde, nada muda e o vídeo atual continua. */
+  async function chooseSource(pick: string) {
+    if (sourcesBusy) return;
+    sourcesBusy = pick;
+    try {
+      const r = await indexer.useSource(id, pick);
+      const at = video.currentTime || pendingStart || 0;
+      if (isHls && method === 'Transcode') { jf.stopEncoding(playSession); playSession = newSession(); }
+      // fonte nova: as etapas de conversão recomeçam
+      hlsTier = 0; failedAudio = false; audioIndex = null; convReason = ''; closePromo();
+      menu = null;
+      if (r.reload === 'entry' && r.entry) {
+        torboxEntry = r.entry; entryHls = !!r.hls;
+        playEntry(r.entry, entryHls, at);
+      } else {
+        torboxEntry = null;
+        const info = await jf.playbackInfo(id).catch(() => null);
+        source = info?.MediaSources?.[0] ?? source;
+        reloadAt(at);
+      }
+      toast.show('Fonte trocada.');
+    } catch (e) {
+      toast.show('Fonte não trocada: ' + friendly(e), 'bad');
+    } finally {
+      sourcesBusy = '';
+    }
+  }
 
   /* ------------------------------ controles ------------------------------ */
 
@@ -739,7 +846,7 @@
     ondblclick={toggleFs}
     onplay={() => { playing = true; poke(); }}
     onpause={() => { playing = false; showUi = true; if (started) report('progress'); }}
-    onplaying={() => { waiting = false; error = ''; reconnects = 0; clearTimeout(stallTimer); if (!started && mode !== 'm3u') { started = true; report('start'); } }}
+    onplaying={() => { waiting = false; firstFrame = true; error = ''; reconnects = 0; clearTimeout(stallTimer); if (!started && mode !== 'm3u') { started = true; report('start'); } }}
     onwaiting={() => {
       waiting = true;
       // ao vivo travado por muito tempo: reconecta (a fonte pode ter mudado ou caído)
@@ -762,7 +869,14 @@
     <div class="subs" class:lifted={showUi}>{#each cueLines as l}<span style={subStyle}>{l}</span>{/each}</div>
   {/if}
 
-  {#if waiting && !error}<div class="center-spin"><div class="spinner"></div></div>{/if}
+  {#if mode === 'vod' && coverLogo && !firstFrame && !error}
+    <div class="cover" class:on={logoReady} aria-hidden="true">
+      {#if coverBg}<img class="cbg" src={coverBg} alt="" />{/if}
+      <div class="cshade"></div>
+      <img class="clogo" src={coverLogo} alt="" onload={() => (logoReady = true)} onerror={() => (coverLogo = null)} />
+    </div>
+  {/if}
+  {#if waiting && !error && !(mode === 'vod' && coverLogo && logoReady && !firstFrame)}<div class="center-spin"><div class="spinner"></div></div>{/if}
   {#if error}
     <div class="err"><p>{error}</p><button class="btn primary" onclick={back}>Voltar</button></div>
   {/if}
@@ -926,6 +1040,7 @@
       {#if mode === 'vod'}
         <button class="icon" aria-label="Áudio" title="Áudio" onclick={() => (menu = menu === 'audio' ? null : 'audio')}><Icon name="audio" /></button>
         <button class="icon" class:on={quality > 0} aria-label="Qualidade" title="Qualidade" onclick={() => (menu = menu === 'quality' ? null : 'quality')}><Icon name="hd" /></button>
+        {#if mode === 'vod' && indexer.enabled()}<button class="icon" class:on={!!torboxEntry} aria-label="Fontes" title="Fontes" onclick={openSources}><Icon name="swap" /></button>{/if}
       {/if}
       <button class="icon" aria-label="Tela cheia" title="Tela cheia (F)" onclick={toggleFs}><Icon name={fullscreen ? 'exitfs' : 'fullscreen'} /></button>
     </div>
@@ -968,8 +1083,25 @@
         <h4>Áudio</h4>
         {#if audios.length <= 1}<p class="note">Só há uma faixa de áudio.</p>{/if}
         {#each audios as a (a.Index)}
-          <button class:on={audioIndex === a.Index || (audioIndex === null && a.IsDefault)} onclick={() => chooseAudio(a.Index)}>{label(a)}</button>
+          <button class:on={effectiveAudio() === a.Index || (effectiveAudio() === null && a.IsDefault)} onclick={() => chooseAudio(a.Index)}>{label(a)}</button>
         {/each}
+      {:else if menu === 'sources'}
+        <h4>Fontes</h4>
+        {#if !sources}<div class="spinner small"></div>
+        {:else if !sources.kind || (sources.options.length < 2 && !(sources.kind === 'managed' && sources.pinned))}
+          <p class="note">Este vídeo não tem outras fontes.</p>
+        {:else}
+          {#if sources.kind === 'managed' && sources.pinned}
+            <button disabled={!!sourcesBusy} onclick={() => chooseSource('auto')}>Automática <small>· o servidor escolhe</small></button>
+          {/if}
+          {#each sources.options as o (o.id)}
+            <button class:on={o.current} disabled={!!sourcesBusy} title={o.title} onclick={() => (o.current ? (menu = null) : chooseSource(o.id))}>
+              {sourceName(o.source)}{#if o.language} <small>· {o.language}</small>{/if}{#if o.quality} <small>· {o.quality}</small>{/if}
+              {#if sourcesBusy === o.id} <small>· testando…</small>{/if}
+            </button>
+          {/each}
+          <p class="note">{sources.kind === 'torbox' ? 'A fonte escolhida vale só para esta reprodução.' : 'A fonte escolhida fica para este vídeo, para todos.'}</p>
+        {/if}
       {:else if menu === 'quality'}
         <h4>Qualidade</h4>
         {#each QUALITIES as q, i}<button class:on={quality === i} onclick={() => chooseQuality(i)}>{q[0]}</button>{/each}
@@ -982,6 +1114,12 @@
 
 <style>
   .player{position:fixed;inset:0;z-index:100;background:#000;color:#fff;overflow:hidden}
+  .cover{position:absolute;inset:0;z-index:2;background:#000;opacity:0;transition:opacity .3s;pointer-events:none;display:grid;place-items:center}
+  .cover.on{opacity:1}
+  .cover .cbg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+  .cover .cshade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.7),rgba(0,0,0,.5) 50%,rgba(0,0,0,.8))}
+  .cover .clogo{position:relative;max-width:min(420px,70vw);max-height:170px;object-fit:contain;animation:pulse 1.6s ease-in-out infinite}
+  @keyframes pulse{0%,100%{transform:scale(1);opacity:.85}50%{transform:scale(1.06);opacity:1}}
   .infobar{position:absolute;left:40px;right:40px;bottom:28px;z-index:6;display:flex;align-items:center;gap:16px;padding:14px 22px 14px 18px;border-radius:16px;background:rgba(16,16,16,.92);pointer-events:none}
   .inum{min-width:70px;text-align:center;color:var(--orange);font-size:34px;font-weight:800}
   .ilogo{width:112px;height:63px;flex:none;border-radius:8px;background:#1e1e1e;display:grid;place-items:center;padding:6px 8px}

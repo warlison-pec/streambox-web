@@ -32,6 +32,8 @@ export interface Item {
   BackdropImageTags?: string[];
   ParentBackdropItemId?: string;
   ParentBackdropImageTags?: string[];
+  ParentLogoItemId?: string;
+  ParentLogoImageTag?: string;
   SeriesPrimaryImageTag?: string;
   UserData?: UserData;
   ChannelNumber?: string;
@@ -85,7 +87,26 @@ export interface MediaSource {
   Container?: string;
   Bitrate?: number;
   MediaStreams?: MediaStream[];
+  /** faixa de áudio que o servidor escolheu pela preferência do usuário */
+  DefaultAudioStreamIndex?: number;
 }
+
+/** Uma fonte do botão Fontes do player (as URLs ficam no servidor). */
+export interface SourceOption {
+  id: string;
+  source: string;
+  title: string;
+  category: string;
+  quality: string;
+  language: string;          // "Dublado", "Legendado", "Dual áudio" ou "" (o nome não diz)
+  current: boolean;
+}
+
+/** kind: "torbox" (vídeo do TorBox + listas), "managed" (lista M3U) ou null (só o próprio arquivo). */
+export interface SourceList { kind: 'torbox' | 'managed' | null; title: string; pinned: boolean; options: SourceOption[] }
+
+/** reload: "jellyfin" (o STRM já aponta para a nova), "torbox" (volta ao TorBox) ou "entry" (toca a entrada pelo indexador). */
+export interface SourceUse { ok: boolean; reload?: 'jellyfin' | 'torbox' | 'entry'; entry?: string; hls?: boolean }
 
 export interface PlaybackInfo {
   MediaSources: MediaSource[];

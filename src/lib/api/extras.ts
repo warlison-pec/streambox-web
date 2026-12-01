@@ -1,6 +1,6 @@
 // STRM Indexer (solicitações, TV ao vivo da lista M3U) e Seerr/Jellyseerr.
 import { CONFIG, session } from '../session.svelte';
-import type { IndexerItem, IndexerRequest, LiveChannel, RequestStatus, SeerrResult } from '../types';
+import type { IndexerItem, IndexerRequest, LiveChannel, RequestStatus, SeerrResult, SourceList, SourceUse } from '../types';
 import { ApiError } from './jellyfin';
 
 async function json<T>(res: Response): Promise<T> {
@@ -26,6 +26,17 @@ export const indexer = {
   /** Pedidos deste usuário do Jellyfin (de qualquer aparelho), mais recentes primeiro. */
   mine: async () => (await json<{ items: IndexerRequest[] }>(await ix('/mine'))).items ?? [],
   status: async (id: string) => json<RequestStatus>(await ix('/status?id=' + id)),
+  /** Fontes do item para o botão Fontes. current: a entrada que este navegador toca no lugar do TorBox. */
+  sources: async (itemId: string, current?: string | null) => json<SourceList>(await ix(
+    '/sources?itemId=' + encodeURIComponent(itemId.replace(/-/g, '')) + (current ? '&current=' + encodeURIComponent(current) : ''))),
+  /** Troca a fonte (o servidor testa antes; se não responder, erro com a mensagem e nada muda). */
+  useSource: async (itemId: string, id: string) => json<SourceUse>(await ix('/source/use', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId: itemId.replace(/-/g, ''), id }),
+  })),
+  /** Entrada da lista tocando no lugar do vídeo do TorBox (lista HLS ou redirecionamento para o arquivo). */
+  entryUrl: (itemId: string, entry: string) =>
+    `${CONFIG.indexer}/video/${itemId.replace(/-/g, '')}?t=${encodeURIComponent(session.token)}&entry=${encodeURIComponent(entry)}`,
   art: (p?: string | null) => (p ? `${CONFIG.indexer}/${p}` : null),
 
   /** Lista M3U + EPG processados no servidor (cache de 6 h). */
