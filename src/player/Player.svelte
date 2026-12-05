@@ -8,6 +8,7 @@
   import { session, QUALITIES, SUB_SIZES, SUB_COLORS, SUB_BGS, CONFIG } from '../lib/session.svelte';
   import { back } from '../lib/router.svelte';
   import { toast } from '../lib/toast.svelte';
+  import { isTv, tvMove, type Dir } from '../lib/tv';
   import { clock, sleep, hhmm } from '../lib/util';
   import { liveQueue, numberOf, routeOf, saveLast } from '../lib/liveQueue.svelte';
   import type { Item, MediaSegment, MediaSource, MediaStream, RemoteSubtitle, SourceList } from '../lib/types';
@@ -767,7 +768,12 @@
   function poke() {
     showUi = true;
     clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => { if (playing && !menu && !epsOpen) showUi = false; }, 3200);
+    hideTimer = setTimeout(() => {
+      if (!playing || menu || epsOpen) return;
+      showUi = false;
+      // TV: controles somem com o foco junto, e as setas voltam a avançar/recuar o vídeo
+      if (isTv && ctrlsEl?.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    }, 3200);
   }
   const toggle = () => {
     if (video.paused) { userPaused = false; video.play().catch(() => {}); }
@@ -798,6 +804,58 @@
     if (document.fullscreenElement) document.exitFullscreen();
     else root.requestFullscreen?.().catch(() => {});
   }
+  /* ------------------------------ controle remoto (TV) ------------------------------
+     Sem botão focado: ←/→ avança/recua (ao vivo: ↑/↓ troca de canal) e OK pausa.
+     ↑/↓ (ao vivo: ←/→) leva o foco para os controles; ali as setas andam entre os botões, OK aperta,
+     ↑ ou Voltar sai. Menu aberto (legendas, áudio, fontes…): as setas andam dentro dele. */
+  let ctrlsEl = $state<HTMLElement>();
+  let menuEl = $state<HTMLElement>();
+  let menuOpener: HTMLElement | null = null;
+  const DIRS: Record<string, Dir> = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
+  const menuStart = () => (menuEl?.querySelector('button.on') as HTMLElement | null) ?? null;
+
+  function tvKey(e: KeyboardEvent): boolean {
+    const dir = DIRS[e.key];
+    const a = document.activeElement as HTMLElement | null;
+    if (menu) {
+      if (!dir || !menuEl) return false;
+      e.preventDefault();
+      tvMove(dir, menuEl, menuStart());
+      return true;
+    }
+    if (!ctrlsEl) return false;
+    if (a && ctrlsEl.contains(a)) {
+      if (e.key === 'Escape' || e.key === 'ArrowUp') { e.preventDefault(); a.blur(); showUi = false; return true; }
+      if (dir) { e.preventDefault(); tvMove(dir, ctrlsEl); return true; }
+      return e.key === 'Enter';                       // OK: o próprio botão age
+    }
+    const toCtrls = live ? dir === 'left' || dir === 'right' : dir === 'up' || dir === 'down';
+    if (toCtrls) {
+      e.preventDefault();
+      showUi = true;
+      tvMove(null, ctrlsEl, ctrlsEl.querySelector('[data-tv=play]') as HTMLElement | null);
+      return true;
+    }
+    if (e.key === 'Enter' && !live && !showNext && !skipSeg) { e.preventDefault(); toggle(); return true; }
+    return false;
+  }
+  // TV: menu aberto recebe o foco (no item marcado); fechado, o foco volta ao botão que o abriu
+  $effect(() => {
+    if (!isTv) return;
+    const m = menu, box = menuEl;
+    untrack(() => {
+      if (m && box) {
+        const a = document.activeElement as HTMLElement | null;
+        if (a && ctrlsEl?.contains(a)) menuOpener = a;
+        setTimeout(() => { if (!box.contains(document.activeElement)) tvMove(null, box, menuStart()); }, 0);
+      } else if (!m && menuOpener) {
+        const o = menuOpener;
+        menuOpener = null;
+        setTimeout(() => { if (document.contains(o) && showUi) tvMove(null, ctrlsEl!, o); }, 0);
+      }
+    });
+  });
+
   function onKey(e: KeyboardEvent) {
     poke();
     // Lista de episódios aberta: ←/→ escolhe, Enter abre, ↑/Esc fecha
@@ -809,6 +867,7 @@
       else if (e.key === 'ArrowUp' || e.key === 'Escape' || e.key === 'ArrowDown') { e.preventDefault(); if (e.key !== 'ArrowDown') epsOpen = false; }
       return;
     }
+    if (isTv && !sideOpen && tvKey(e)) return;
     // TV ao vivo: ↑/↓ troca de canal, Enter abre a lista lateral, números, Backspace = último canal
     if (live && !menu && !(e.target as HTMLElement)?.closest?.('.menu') && liveKey(e)) { e.preventDefault(); return; }
     if (e.key === 'MediaTrackNext' && next) { e.preventDefault(); goEpisode(next); return; }
@@ -1029,9 +1088,9 @@
         <input type="range" min="0" max={duration || 0} step="1" value={current} oninput={onSeekInput} aria-label="Posição" />
       </div>
     {/if}
-    <div class="ctrls">
+    <div class="ctrls" bind:this={ctrlsEl}>
       {#if prevEp}<button class="icon" aria-label="Episódio anterior" title="Episódio anterior" onclick={() => prevEp && goEpisode(prevEp)}><Icon name="prev" size={26} /></button>{/if}
-      <button class="icon" aria-label={playing ? 'Pausar' : 'Reproduzir'} onclick={toggle}><Icon name={playing ? 'pause' : 'play'} size={30} /></button>
+      <button class="icon" data-tv="play" aria-label={playing ? 'Pausar' : 'Reproduzir'} onclick={toggle}><Icon name={playing ? 'pause' : 'play'} size={30} /></button>
       {#if live && liveQueue.entries.length > 1}
         <button class="icon" aria-label="Canal anterior" title="Canal anterior (↓)" onclick={() => zap(-1)}><Icon name="prev" size={26} /></button>
         <button class="icon" aria-label="Próximo canal" title="Próximo canal (↑)" onclick={() => zap(+1)}><Icon name="next" size={26} /></button>
@@ -1060,7 +1119,7 @@
   </footer>
 
   {#if menu}
-    <div class="menu" role="dialog">
+    <div class="menu" role="dialog" bind:this={menuEl}>
       {#if menu === 'subs'}
         <h4>Legendas</h4>
         <button class:on={activeSub < 0} onclick={() => { selectSub(-1); menu = null; }}>Desligadas</button>
@@ -1210,6 +1269,8 @@
   .menu button{text-align:left;border:0;background:transparent;color:#eee;padding:10px 12px;border-radius:9px;cursor:pointer;font-size:14px}
   .menu button:hover,.menu button:focus-visible{background:#2a2a2a;outline:none}
   .menu button.on{color:var(--orange);font-weight:700}
+  /* TV: o item do menu com o foco do controle precisa aparecer de longe */
+  :global(html.tv) .menu button:focus{background:var(--orange);color:#000}
   .menu button.on::before{content:'✓ '}
   .menu .act{color:var(--orange-soft)}
   .menu .row{display:flex;flex-wrap:wrap;gap:6px;padding:0 6px 6px}

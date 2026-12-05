@@ -73,7 +73,7 @@ function focusEl(el: HTMLElement) {
   else el.scrollIntoView({ block: 'center', inline: 'nearest' });
 }
 
-type Dir = 'up' | 'down' | 'left' | 'right';
+export type Dir = 'up' | 'down' | 'left' | 'right';
 
 /** O item mais próximo na direção, preferindo os alinhados com o atual. */
 function nearest(from: DOMRect, dir: Dir, list: HTMLElement[], current: Element | null): HTMLElement | null {
@@ -94,6 +94,22 @@ function nearest(from: DOMRect, dir: Dir, list: HTMLElement[], current: Element 
     if (score < bestScore) { bestScore = score; best = el; }
   }
   return best;
+}
+
+/** Para o player (que trata as próprias teclas): move o foco só entre os itens de `scope`.
+ *  Sem foco dentro dele, foca `start` (ou o primeiro item). */
+export function tvMove(dir: Dir | null, scope: ParentNode, start?: HTMLElement | null): boolean {
+  const list = candidates(scope);
+  const cur = document.activeElement as HTMLElement | null;
+  if (!cur || list.indexOf(cur) < 0) {
+    const first = start && list.indexOf(start) >= 0 ? start : list[0];
+    if (first) focusEl(first);
+    return !!first;
+  }
+  if (!dir) return true;
+  const next = nearest(cur.getBoundingClientRect(), dir, list, cur);
+  if (next) focusEl(next);
+  return !!next;
 }
 
 /** Primeiro item da tela (conteúdo antes do menu). */
