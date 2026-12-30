@@ -3,6 +3,7 @@
   import { seerr } from '../lib/api/extras';
   import { friendly, jf } from '../lib/api/jellyfin';
   import { toast } from '../lib/toast.svelte';
+  import { isTv } from '../lib/tv';
   import { idle } from '../lib/idle.svelte';
   import { notices } from '../lib/notices.svelte';
   import { HOME_SECTIONS, SECTION_LABEL, SECTION_HINT, homeOrder, type HomeSection } from '../lib/homeSections';
@@ -170,6 +171,7 @@
     {/if}
   </section>
 
+  {#if !isTv}
   <section>
     <h2>Player</h2>
     <p class="muted">Quando o navegador não toca um formato direto, o servidor converte o vídeo. Mostrar a sugestão de usar o app (qualidade original, sem conversão)?</p>
@@ -178,6 +180,7 @@
       <button class="chip" class:on={!S.appHint} onclick={() => session.set('appHint', false)}>Não mostrar</button>
     </div>
   </section>
+  {/if}
 
   <section>
     <h2>Proteção de tela</h2>

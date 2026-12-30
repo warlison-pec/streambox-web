@@ -34,12 +34,17 @@ const has = {
   hlsMse: !!MSE,
 };
 
+// TV Samsung 2018+: toca pelo hardware mais do que responde no canPlayType (e o navegador dela não se diz "Chrome").
+// Vale só para o arquivo direto; a conversão (HLS) segue o que foi testado.
+const tizen = /Tizen/i.test(ua);
+const play = tizen ? { ...has, h264: true, hevc: true, hevc10: true, aac: true, mp3: true, ac3: true, eac3: true, mkv: true } : has;
+
 const list = (pairs: [string, boolean][]) => pairs.filter(([, ok]) => ok).map(([c]) => c).join(',');
 
-const videoMp4 = list([['h264', has.h264], ['hevc', has.hevc || has.hevc10], ['av1', has.av1], ['vp9', has.vp9]]);
-const audioMp4 = list([['aac', has.aac], ['mp3', has.mp3], ['opus', has.opus], ['flac', has.flac], ['ac3', has.ac3], ['eac3', has.eac3]]);
-const videoMkv = list([['h264', has.h264], ['hevc', has.hevc || has.hevc10], ['av1', has.av1], ['vp9', has.vp9], ['vp8', has.vp8]]);
-const audioMkv = list([['aac', has.aac], ['mp3', has.mp3], ['opus', has.opus], ['vorbis', has.vorbis], ['flac', has.flac], ['ac3', has.ac3], ['eac3', has.eac3]]);
+const videoMp4 = list([['h264', play.h264], ['hevc', play.hevc || play.hevc10], ['av1', play.av1], ['vp9', play.vp9]]);
+const audioMp4 = list([['aac', play.aac], ['mp3', play.mp3], ['opus', play.opus], ['flac', play.flac], ['ac3', play.ac3], ['eac3', play.eac3]]);
+const videoMkv = list([['h264', play.h264], ['hevc', play.hevc || play.hevc10], ['av1', play.av1], ['vp9', play.vp9], ['vp8', play.vp8]]);
+const audioMkv = list([['aac', play.aac], ['mp3', play.mp3], ['opus', play.opus], ['vorbis', play.vorbis], ['flac', play.flac], ['ac3', play.ac3], ['eac3', play.eac3]]);
 
 /**
  * Conversão: HLS com pedaços fMP4 quando o navegador toca HEVC/AV1 (o servidor só copia o vídeo, sem
@@ -62,7 +67,7 @@ const codecProfiles: unknown[] = [
   // H.264 de 10 bits (Hi10P) nenhum navegador decodifica
   { Type: 'Video', Codec: 'h264', Conditions: [{ Condition: 'LessThanEqual', Property: 'VideoBitDepth', Value: '8', IsRequired: false }] },
 ];
-if (has.hevc && !has.hevc10)
+if (play.hevc && !play.hevc10)
   codecProfiles.push({ Type: 'Video', Codec: 'hevc', Conditions: [{ Condition: 'LessThanEqual', Property: 'VideoBitDepth', Value: '8', IsRequired: false }] });
 if (has.av1 && !has.av1_10)
   codecProfiles.push({ Type: 'Video', Codec: 'av1', Conditions: [{ Condition: 'LessThanEqual', Property: 'VideoBitDepth', Value: '8', IsRequired: false }] });
@@ -71,7 +76,7 @@ const direct: unknown[] = [
   { Type: 'Video', Container: 'mp4,m4v,mov', VideoCodec: videoMp4, AudioCodec: audioMp4 },
   { Type: 'Video', Container: 'webm', VideoCodec: list([['vp8', has.vp8], ['vp9', has.vp9], ['av1', has.av1]]), AudioCodec: list([['opus', has.opus], ['vorbis', has.vorbis]]) },
 ];
-if (has.mkv) direct.push({ Type: 'Video', Container: 'mkv,matroska', VideoCodec: videoMkv, AudioCodec: audioMkv });
+if (play.mkv) direct.push({ Type: 'Video', Container: 'mkv,matroska', VideoCodec: videoMkv, AudioCodec: audioMkv });
 
 export const BROWSER_PROFILE = {
   MaxStreamingBitrate: ORIGINAL_BITRATE,
@@ -112,6 +117,6 @@ export const LIVE_PROFILE = {
 };
 
 /** Para o diagnóstico em Ajustes / console. */
-export const capabilities = { ...has, chromium, hlsContainer: HLS.container };
+export const capabilities = { ...play, chromium, tizen, hlsContainer: HLS.container };
 
 if (typeof console !== 'undefined') console.info('[StreamBox] este navegador toca direto:', capabilities, 'perfil:', BROWSER_PROFILE);

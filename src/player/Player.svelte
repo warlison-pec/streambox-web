@@ -110,6 +110,7 @@
   const appTarget = /Android/i.test(ua) ? 'android' : /iPhone|iPad|iPod/i.test(ua) ? 'ios' : 'desktop';
   const appLabel = appTarget === 'android' ? 'app para Android' : appTarget === 'desktop' ? 'app para computador' : 'app para Android ou computador';
   function converting(reason: 'format' | 'audio') {
+    if (isTv) return;                      // TV: sem avisos nem botões de conversão; troca sozinha e em silêncio
     if (quality !== 0) return;             // qualidade menor escolhida pela pessoa: não é limitação do navegador
     convReason = reason;
     slowLoad = false;
@@ -123,7 +124,7 @@
   // Carregando há mais de 12 s sem imagem: explica o que está acontecendo e oferece a conversão
   $effect(() => {
     clearTimeout(slowTimer);
-    if (mode !== 'vod' || !waiting || error) { if (!waiting) slowLoad = false; return; }
+    if (isTv || mode !== 'vod' || !waiting || error) { if (!waiting) slowLoad = false; return; }
     slowTimer = setTimeout(() => { if (waiting && !error) { slowLoad = true; if (session.settings.appHint && (!isHls || convReason)) promoOpen = true; } }, 12_000);
     return () => clearTimeout(slowTimer);
   });
@@ -269,7 +270,22 @@
 
   /* ------------------------------ motores ------------------------------ */
 
+  // TV: não há botão de converter. Se o arquivo direto ficar 60 s sem receber nada, converte sozinho. Chegando dados,
+  // espera (até 4 min): numa fonte lenta só o índice de um MP4 pode levar mais de 1 min, e converter recomeçaria do zero
+  let noSignalTimer: ReturnType<typeof setTimeout> | undefined;
+  let directRetried = false;
+
+  function watchSignal(limit: number) {
+    clearTimeout(noSignalTimer);
+    noSignalTimer = setTimeout(() => {
+      if (!closed && !error && video.readyState === 0) fail('sem resposta do arquivo original');
+    }, Math.max(0, Math.min(60_000, limit - Date.now())));
+    video.onprogress = () => { if (video.readyState === 0) watchSignal(limit); else clearTimeout(noSignalTimer); };
+  }
+
   function destroyEngines() {
+    video.onprogress = null;
+    clearTimeout(noSignalTimer);
     hls?.destroy(); hls = null;
     if (mpeg) { try { mpeg.destroy(); } catch { /* ignore */ } mpeg = null; }
     video.removeAttribute('src');
@@ -282,7 +298,14 @@
     verifyAt = -1;
     if (Hls.isSupported()) {
       hls = new Hls({
-        startPosition: start || -1, maxBufferLength: 30, backBufferLength: 60, enableWorker: true, lowLatencyMode: false,
+        startPosition: start || -1, maxBufferLength: 30, backBufferLength: isTv ? 15 : 60, enableWorker: true, lowLatencyMode: false,
+        // TV: pouca memória (guarda menos do que já passou) e mais paciência com o começo da conversão: com os 10 s
+        // padrão o hls.js cancela e repede o pedaço que o servidor ainda está preparando
+        ...(isTv && !live ? { fragLoadPolicy: { default: {
+          maxTimeToFirstByteMs: 45_000, maxLoadTimeMs: 120_000,
+          timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
+          errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+        } } } : {}),
         // ao vivo: fica um pouco atrás do "ao vivo" para não travar e insiste mais antes de desistir
         ...(live ? { liveSyncDurationCount: 4, liveMaxLatencyDurationCount: 12, maxBufferLength: 20,
           manifestLoadingMaxRetry: 4, levelLoadingMaxRetry: 6, fragLoadingMaxRetry: 6, fragLoadingRetryDelay: 800 } : {}),
@@ -311,6 +334,7 @@
     destroyEngines();
     isHls = false;
     verifyAt = mode === 'vod' ? (start || 0) + 2 : -1;
+    if (isTv && mode === 'vod') watchSignal(Date.now() + 240_000);
     video.src = src;
     if (start) video.addEventListener('loadedmetadata', () => (video.currentTime = start), { once: true });
     video.play().catch(() => (waiting = false));
@@ -330,6 +354,19 @@
     return true;
   }
 
+  /** Erro do <video>. TV: uma falha de rede ao abrir costuma ser passageira; tenta o original mais uma vez antes de converter. */
+  function onVideoError() {
+    const decode = video.error?.code === 3;      // MEDIA_ERR_DECODE: repetir não adianta
+    if (isTv && mode === 'vod' && !decode && !isHls && hlsTier === 0 && !torboxEntry && !directRetried) {
+      directRetried = true;
+      waiting = true;
+      const at = video.currentTime || pendingStart || 0;
+      setTimeout(() => { if (!closed && video.error && !isHls && hlsTier === 0 && !torboxEntry) startOriginal(at); }, 1500);
+      return;
+    }
+    fail('O navegador não conseguiu abrir este vídeo');
+  }
+
   function fail(msg: string, kind: 'audio' | 'video' | 'other' = 'other') {
     // A fonte escolhida no botão Fontes não tocou no navegador: volta para o vídeo original, no mesmo ponto
     if (mode === 'vod' && torboxEntry) {
@@ -344,7 +381,7 @@
       hlsTier = kind === 'video' ? 2 : hlsTier + 1;
       if (kind === 'audio') failedAudio = true;
       console.info('[StreamBox] reprodução falhou (' + msg + '), etapa ' + from + ' → ' + hlsTier);
-      if (!session.settings.appHint || quality !== 0) toast.show(kind === 'audio' ? 'Convertendo só o áudio no servidor…' : 'Convertendo no servidor…');
+      if (!isTv && (!session.settings.appHint || quality !== 0)) toast.show(kind === 'audio' ? 'Convertendo só o áudio no servidor…' : 'Convertendo no servidor…');
       converting(kind === 'audio' ? 'audio' : 'format');
       startVodHls(video.currentTime || pendingStart || 0);
       return;
@@ -450,7 +487,9 @@
     if (mode !== 'vod' || isHls || hlsTier > 0) return;
     const streams = source?.MediaStreams ?? [];
     if (streams.some((s) => s.Type === 'Video') && video.videoWidth === 0) { fail('sem imagem', 'video'); return; }
-    if (!streams.some((s) => s.Type === 'Audio')) return;
+    // TV: o som é decodificado pelo hardware e estes contadores ficam em 0 mesmo com o áudio tocando (Tizen 5.0
+    // convertia todo MP4 com AAC). O que a TV não toca (ex.: DTS) o servidor já converte pelo perfil
+    if (isTv || !streams.some((s) => s.Type === 'Audio')) return;
     const v = video as HTMLVideoElement & { webkitAudioDecodedByteCount?: number; mozHasAudio?: boolean; audioTracks?: { length: number } };
     const mute = (typeof v.webkitAudioDecodedByteCount === 'number' && v.webkitAudioDecodedByteCount === 0) ||
       v.mozHasAudio === false || (v.audioTracks !== undefined && v.audioTracks.length === 0);
@@ -458,6 +497,7 @@
   }
 
   async function startVod() {
+    const infoReady = jf.playbackInfo(id).catch(() => null);   // junto com os dados do título: começa antes
     const item = await jf.item(id);
     title = item.Type === 'Episode' ? item.SeriesName ?? item.Name : item.Name;
     subtitle = item.Type === 'Episode' ? episodeLabel(item) : item.ProductionYear ? String(item.ProductionYear) : '';
@@ -466,7 +506,8 @@
     coverBg = img.backdrop(item, 1280);
     loadExtras(item);
     pendingStart = start;
-    const info = await jf.playbackInfo(id).catch(() => null);
+    const info = await infoReady;
+    if (closed) return;
     source = info?.MediaSources?.[0] ?? null;
     // Com o perfil do navegador o servidor indica TranscodingUrl quando precisa converter;
     // fonte HLS (.strm) o servidor sempre mandaria converter, mas o hls.js toca direto
@@ -743,7 +784,7 @@
       const at = video.currentTime || pendingStart || 0;
       if (isHls && method === 'Transcode') { jf.stopEncoding(playSession); playSession = newSession(); }
       // fonte nova: as etapas de conversão recomeçam
-      hlsTier = 0; failedAudio = false; audioIndex = null; convReason = ''; closePromo();
+      hlsTier = 0; failedAudio = false; directRetried = false; audioIndex = null; convReason = ''; closePromo();
       menu = null;
       if (r.reload === 'entry' && r.entry) {
         torboxEntry = r.entry; entryHls = !!r.hls;
@@ -928,7 +969,7 @@
     ontimeupdate={() => { current = video.currentTime; if (verifyAt >= 0 && current >= verifyAt) verifyDirect(); const b = video.buffered; buffered = b.length ? b.end(b.length - 1) : 0; }}
     ondurationchange={() => (duration = Number.isFinite(video.duration) ? video.duration : 0)}
     onended={() => { if (live) { fail('A transmissão foi interrompida'); return; } if (!live) { if (next && !nextDismissed) playNext(); else { report('stopped'); back(); } } }}
-    onerror={() => fail('O navegador não conseguiu abrir este vídeo')}
+    onerror={onVideoError}
   >
     {#if source && mode === 'vod'}
       {#each subs as s (s.Index)}

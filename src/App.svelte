@@ -16,6 +16,7 @@
   import Downloads from './routes/Downloads.svelte';
   import { session, CONFIG } from './lib/session.svelte';
   import { router } from './lib/router.svelte';
+  import { isTv } from './lib/tv';
   import { idle } from './lib/idle.svelte';
   import { jf, itemTypesFor } from './lib/api/jellyfin';
   import type { Item } from './lib/types';
@@ -24,6 +25,13 @@
   $effect(() => {
     if (!session.loggedIn) return;
     jf.views().then((v) => (libs = v.filter((x) => itemTypesFor(x.CollectionType)))).catch(() => {});
+  });
+
+  // TV: baixa e prepara o player com calma, para o primeiro play não esperar por ele
+  $effect(() => {
+    if (!isTv || !session.loggedIn) return;
+    const t = setTimeout(() => { import('./player/Player.svelte').catch(() => {}); }, 4000);
+    return () => clearTimeout(t);
   });
 
   // Avisos (mensagens do servidor, novidades e pedidos) enquanto estiver logado
